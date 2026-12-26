@@ -2,6 +2,7 @@ import streamlit as st
 import yfinance as yf
 import feedparser
 import pandas as pd
+import plotly.express as px
 
 st.set_page_config(page_title="พอร์ตหุ้นของฉัน", layout="wide")
 
@@ -38,7 +39,6 @@ def load_row(sym):
         info = {}
     pe = info.get("trailingPE") or info.get("forwardPE")
     pb = info.get("priceToBook")
-    # ปันผลต่อปีหารด้วยราคา เพื่อเลี่ยงค่าที่ยาฮูส่งมาเพี้ยน
     rate = info.get("dividendRate")
     dy = (rate / price * 100) if (rate and price) else None
     return price, pe, pb, dy
@@ -50,18 +50,30 @@ def load_news(url, n=8):
     return [(e.title, e.link) for e in feed.entries[:n]]
 
 
+@st.cache_data(ttl=3600)
+def load_fx():
+    # อัตราแลกเปลี่ยนดอลลาร์เป็นบาท ใช้คำนวณขนาดช่องในฮีตแมปให้เทียบกันได้
+    try:
+        return yf.Ticker("THB=X").fast_info["last_price"]
+    except Exception:
+        return 35.0
+
+
 st.title("พอร์ตหุ้นของฉัน")
 
+fx = load_fx()
 rows = []
 for sym, p in PORTFOLIO.items():
     price, pe, pb, dy = load_row(sym)
     if price is None:
-        rows.append({"สินทรัพย์": sym, "สถานะ": "ดึงข้อมูลไม่ได้"})
         continue
     pnl = (price - p["avg"]) * p["shares"]
     pct = (price / p["avg"] - 1) * 100
+    value = price * p["shares"]
+    value_thb = value if p["cur"] == "THB" else value * fx
     rows.append({
-        "สินทรัพย์": f"{sym} ({p['cur']})",
+        "สินทรัพย์": sym,
+        "สกุล": p["cur"],
         "จำนวน": p["shares"],
         "ต้นทุนเฉลี่ย": p["avg"],
         "ราคาล่าสุด": price,
@@ -70,20 +82,39 @@ for sym, p in PORTFOLIO.items():
         "P/E": pe,
         "P/B": pb,
         "ปันผล %": dy,
+        "มูลค่า (บาท)": value_thb,
     })
 
 df = pd.DataFrame(rows)
 
+if df.empty:
+    st.error("ดึงข้อมูลราคาไม่ได้ในตอนนี้ ลองกดรีเฟรชข้อมูลด้านล่าง")
+else:
+    # ฮีตแมป: ขนาดช่อง = มูลค่าที่ถือ สี = % กำไรขาดทุน
+    fig = px.treemap(
+        df,
+        path=["สินทรัพย์"],
+        values="มูลค่า (บาท)",
+        color="%",
+        color_continuous_scale=["#dc2626", "#1f2937", "#16a34a"],
+        color_continuous_midpoint=0,
+        custom_data=["%", "กำไร/ขาดทุน", "สกุล"],
+    )
+    fig.update_traces(
+        texttemplate="<b>%{label}</b><br>%{customdata[0]:+.1f}%",
+        hovertemplate="<b>%{label}</b><br>%{customdata[0]:+.2f}%<br>กำไร/ขาดทุน %{customdata[1]:+,.2f} %{customdata[2]}<extra></extra>",
+    )
+    fig.update_layout(margin=dict(t=10, l=0, r=0, b=0), height=380, coloraxis_showscale=False)
+    st.plotly_chart(fig, use_container_width=True)
 
-def color(v):
-    if pd.isna(v):
-        return ""
-    return "color: #16a34a" if v >= 0 else "color: #dc2626"
+    def color(v):
+        if pd.isna(v):
+            return ""
+        return "color: #16a34a" if v >= 0 else "color: #dc2626"
 
-
-if "%" in df.columns:
+    show = df.drop(columns=["มูลค่า (บาท)"])
     styled = (
-        df.style
+        show.style
         .map(color, subset=["กำไร/ขาดทุน", "%"])
         .format({
             "จำนวน": "{:,.6f}",
@@ -97,10 +128,8 @@ if "%" in df.columns:
         }, na_rep="-")
     )
     st.dataframe(styled, use_container_width=True, hide_index=True)
-else:
-    st.dataframe(df, use_container_width=True, hide_index=True)
 
-st.caption("กำไรขาดทุนของบิตคอยน์เป็นบาท ที่เหลือเป็นดอลลาร์ ไม่ได้รวมกัน ราคาอาจดีเลย์ราว 15 นาที")
+st.caption("กำไรขาดทุนของบิตคอยน์เป็นบาท ที่เหลือเป็นดอลลาร์ ไม่ได้รวมกัน ขนาดช่องในฮีตแมปคำนวณจากมูลค่าที่ถือแปลงเป็นบาท ราคาอาจดีเลย์ราว 15 นาที")
 
 st.header("ข่าววันนี้")
 for name, url in NEWS_FEEDS.items():
