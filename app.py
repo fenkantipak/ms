@@ -3,26 +3,26 @@ import yfinance as yf
 import feedparser
 import pandas as pd
 import plotly.express as px
+from deep_translator import GoogleTranslator
 
 st.set_page_config(page_title="พอร์ตหุ้นของฉัน", layout="wide")
 
-# จำนวนหน่วยและต้นทุนเฉลี่ยต่อหน่วย (บิตคอยน์เป็นบาท ที่เหลือเป็นดอลลาร์)
+# ทุกอย่างเป็นดอลลาร์สหรัฐ
+# ต้นทุนบิตคอยน์แปลงจาก 2,259,010.75 บาท ด้วยอัตราแลกเปลี่ยนประมาณ 32 บาทต่อดอลลาร์ (ค่าประมาณ)
+# แก้เลขต้นทุนบิตคอยน์ได้เอง ถ้ารู้ค่าที่แม่นกว่า
 PORTFOLIO = {
-    "BTC-THB": {"shares": 0.001794, "avg": 2259010.75, "cur": "THB"},
-    "SMH":     {"shares": 1.917,    "avg": 562.32,     "cur": "USD"},
-    "TTWO":    {"shares": 0.979978, "avg": 217.85,     "cur": "USD"},
-    "PLTR":    {"shares": 0.905616, "avg": 133.85,     "cur": "USD"},
-    "GOOGL":   {"shares": 0.803969, "avg": 321.56,     "cur": "USD"},
-    "BA":      {"shares": 0.989477, "avg": 181.85,     "cur": "USD"},
-    "LMT":     {"shares": 0.271771, "avg": 530.82,     "cur": "USD"},
-    "WST":     {"shares": 0.276524, "avg": 381.05,     "cur": "USD"},
-    "LLY":     {"shares": 0.053831, "avg": 1377.27,    "cur": "USD"},
+    "BTC-USD": {"shares": 0.001794, "avg": 70594.06},
+    "SMH":     {"shares": 1.917,    "avg": 562.32},
+    "TTWO":    {"shares": 0.979978, "avg": 217.85},
+    "PLTR":    {"shares": 0.905616, "avg": 133.85},
+    "GOOGL":   {"shares": 0.803969, "avg": 321.56},
+    "BA":      {"shares": 0.989477, "avg": 181.85},
+    "LMT":     {"shares": 0.271771, "avg": 530.82},
+    "WST":     {"shares": 0.276524, "avg": 381.05},
+    "LLY":     {"shares": 0.053831, "avg": 1377.27},
 }
 
-NEWS_FEEDS = {
-    "ข่าวหุ้นไทย": "https://news.google.com/rss/search?q=%E0%B8%AB%E0%B8%B8%E0%B9%89%E0%B8%99&hl=th&gl=TH&ceid=TH:th",
-    "ข่าวตลาดสหรัฐ": "https://news.google.com/rss/search?q=Wall+Street+OR+Federal+Reserve&hl=en-US&gl=US&ceid=US:en",
-}
+NEWS_URL = "https://news.google.com/rss/search?q=Wall+Street+OR+Federal+Reserve&hl=en-US&gl=US&ceid=US:en"
 
 
 @st.cache_data(ttl=600)
@@ -33,6 +33,12 @@ def load_row(sym):
         price = t.fast_info["last_price"]
     except Exception:
         pass
+    if price is None:
+        try:
+            hist = t.history(period="5d")
+            price = float(hist["Close"].dropna().iloc[-1])
+        except Exception:
+            price = None
     try:
         info = t.info
     except Exception:
@@ -47,33 +53,29 @@ def load_row(sym):
 @st.cache_data(ttl=900)
 def load_news(url, n=8):
     feed = feedparser.parse(url)
-    return [(e.title, e.link) for e in feed.entries[:n]]
+    items = []
+    for e in feed.entries[:n]:
+        try:
+            th = GoogleTranslator(source="auto", target="th").translate(e.title)
+        except Exception:
+            th = e.title
+        items.append((th, e.link))
+    return items
 
 
-@st.cache_data(ttl=3600)
-def load_fx():
-    # อัตราแลกเปลี่ยนดอลลาร์เป็นบาท ใช้คำนวณขนาดช่องในฮีตแมปให้เทียบกันได้
-    try:
-        return yf.Ticker("THB=X").fast_info["last_price"]
-    except Exception:
-        return 35.0
+st.title("พอร์ตหุ้นของฉัน (ดอลลาร์สหรัฐ)")
 
-
-st.title("พอร์ตหุ้นของฉัน")
-
-fx = load_fx()
 rows = []
+failed = []
 for sym, p in PORTFOLIO.items():
     price, pe, pb, dy = load_row(sym)
     if price is None:
+        failed.append(sym)
         continue
     pnl = (price - p["avg"]) * p["shares"]
     pct = (price / p["avg"] - 1) * 100
-    value = price * p["shares"]
-    value_thb = value if p["cur"] == "THB" else value * fx
     rows.append({
         "สินทรัพย์": sym,
-        "สกุล": p["cur"],
         "จำนวน": p["shares"],
         "ต้นทุนเฉลี่ย": p["avg"],
         "ราคาล่าสุด": price,
@@ -82,27 +84,35 @@ for sym, p in PORTFOLIO.items():
         "P/E": pe,
         "P/B": pb,
         "ปันผล %": dy,
-        "มูลค่า (บาท)": value_thb,
+        "มูลค่า ($)": price * p["shares"],
     })
+
+if failed:
+    st.warning("ดึงราคาไม่ได้: " + ", ".join(failed) + " ลองกดรีเฟรชข้อมูล")
 
 df = pd.DataFrame(rows)
 
 if df.empty:
     st.error("ดึงข้อมูลราคาไม่ได้ในตอนนี้ ลองกดรีเฟรชข้อมูลด้านล่าง")
 else:
-    # ฮีตแมป: ขนาดช่อง = มูลค่าที่ถือ สี = % กำไรขาดทุน
+    total_value = df["มูลค่า ($)"].sum()
+    total_pnl = df["กำไร/ขาดทุน"].sum()
+    c1, c2 = st.columns(2)
+    c1.metric("มูลค่าพอร์ตรวม ($)", f"{total_value:,.2f}")
+    c2.metric("กำไร/ขาดทุนรวม ($)", f"{total_pnl:+,.2f}")
+
     fig = px.treemap(
         df,
         path=["สินทรัพย์"],
-        values="มูลค่า (บาท)",
+        values="มูลค่า ($)",
         color="%",
         color_continuous_scale=["#dc2626", "#1f2937", "#16a34a"],
         color_continuous_midpoint=0,
-        custom_data=["%", "กำไร/ขาดทุน", "สกุล"],
+        custom_data=["%", "กำไร/ขาดทุน"],
     )
     fig.update_traces(
         texttemplate="<b>%{label}</b><br>%{customdata[0]:+.1f}%",
-        hovertemplate="<b>%{label}</b><br>%{customdata[0]:+.2f}%<br>กำไร/ขาดทุน %{customdata[1]:+,.2f} %{customdata[2]}<extra></extra>",
+        hovertemplate="<b>%{label}</b><br>%{customdata[0]:+.2f}%<br>กำไร/ขาดทุน %{customdata[1]:+,.2f} $<extra></extra>",
     )
     fig.update_layout(margin=dict(t=10, l=0, r=0, b=0), height=380, coloraxis_showscale=False)
     st.plotly_chart(fig, use_container_width=True)
@@ -112,7 +122,7 @@ else:
             return ""
         return "color: #16a34a" if v >= 0 else "color: #dc2626"
 
-    show = df.drop(columns=["มูลค่า (บาท)"])
+    show = df.drop(columns=["มูลค่า ($)"])
     styled = (
         show.style
         .map(color, subset=["กำไร/ขาดทุน", "%"])
@@ -129,13 +139,11 @@ else:
     )
     st.dataframe(styled, use_container_width=True, hide_index=True)
 
-st.caption("กำไรขาดทุนของบิตคอยน์เป็นบาท ที่เหลือเป็นดอลลาร์ ไม่ได้รวมกัน ขนาดช่องในฮีตแมปคำนวณจากมูลค่าที่ถือแปลงเป็นบาท ราคาอาจดีเลย์ราว 15 นาที")
+st.caption("ทุกอย่างเป็นดอลลาร์สหรัฐ ต้นทุนบิตคอยน์เป็นค่าประมาณจากอัตราแลกเปลี่ยน 32 บาทต่อดอลลาร์ ราคาอาจดีเลย์ราว 15 นาที")
 
-st.header("ข่าววันนี้")
-for name, url in NEWS_FEEDS.items():
-    st.subheader(name)
-    for title, link in load_news(url):
-        st.markdown(f"- [{title}]({link})")
+st.header("ข่าวตลาดหุ้นสหรัฐ")
+for title, link in load_news(NEWS_URL):
+    st.markdown(f"- [{title}]({link})")
 
 if st.button("รีเฟรชข้อมูล"):
     st.cache_data.clear()
