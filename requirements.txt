@@ -4,3 +4,5 @@ feedparser
 pandas
 plotly
 deep-translator
+requests
+streamlit-autorefresh
